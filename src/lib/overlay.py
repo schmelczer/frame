@@ -5,7 +5,7 @@ array; black/white survive Atkinson dithering so edges stay crisp on e-ink.
 """
 
 import os
-from datetime import UTC, datetime
+from datetime import date
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -28,34 +28,21 @@ def _load_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def format_age(asset: dict) -> str | None:
-    """Photo capture age as 'N days/weeks/months/years ago'."""
-    exif = asset.get("exifInfo") or {}
-    date_str = exif.get("dateTimeOriginal") or asset.get("fileCreatedAt")
-    if not date_str:
+def format_date_caption(captured: date | None, *, is_memory: bool) -> str | None:
+    if captured is None:
         return None
-    try:
-        dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    days = (datetime.now(UTC) - dt).days
-    if days < 0:
-        return None
-    if days == 0:
-        return "Today"
-    if days == 1:
-        return "Yesterday"
-    if days < 7:
-        return f"{days} days ago"
-    for n, unit in ((12 * 30, "year"), (30, "month"), (7, "week")):
-        if days >= n:
-            count = max(1, days // n)
-            if count == 1:
-                return f"A {unit} ago"
-            return f"{count} {unit}s ago"
-    return None
+    today = date.today()
+    if not is_memory or captured >= today:
+        return f"{captured:%B} {captured.day}, {captured:%Y}"
+
+    # Use the largest exact calendar unit so even nearby anniversary picks read accurately.
+    if (captured.month, captured.day) == (today.month, today.day):
+        count, unit = today.year - captured.year, "year"
+    elif captured.day == today.day:
+        count, unit = (today.year - captured.year) * 12 + today.month - captured.month, "month"
+    else:
+        count, unit = (today - captured).days, "day"
+    return f"On this day {count} {unit}{'s' if count != 1 else ''} ago"
 
 
 def format_location(asset: dict) -> str | None:
@@ -100,6 +87,11 @@ def render_text_into_indices(
         )
 
     if right_text:
+        if (
+            left_text
+            and font.getlength(left_text) + font.getlength(right_text) > view_w - 3 * margin
+        ):
+            baseline -= font_size + 2 * stroke_width + 4
         pos = (view_w - margin, baseline)
         fill_draw.text(pos, right_text, font=font, fill=255, anchor="rb")
         full_draw.text(

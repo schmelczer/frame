@@ -8,9 +8,12 @@ CONNECTION="netplan-wlan0-HiddenPlace"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 [ -f "$SCRIPT_DIR/.env" ] && set -a && . "$SCRIPT_DIR/.env" && set +a
-PROBE_HOST="${HA_URL#http*://}"
-PROBE_HOST="${PROBE_HOST%%/*}"
-: "${PROBE_HOST:?HA_URL must be set in .env}"
+PROBE_HOST=$(python3 -c '
+import sys
+from urllib.parse import urlsplit
+print(urlsplit(sys.argv[1]).hostname or "")
+' "${IMMICH_URL:?IMMICH_URL must be set in .env}")
+: "${PROBE_HOST:?IMMICH_URL must contain a hostname}"
 
 probe() {
     ping -c 1 -W 5 192.168.0.1 >/dev/null 2>&1 \

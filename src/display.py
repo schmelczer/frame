@@ -11,31 +11,23 @@ from PIL import Image
 sys.path.append(str(Path(__file__).parent / "lib"))
 from crop import face_aware_crop
 from env import load_env, require
-from homeassistant import HomeAssistantClient
 from immich import (
     ImmichClient,
+    capture_date,
     get_random_photo_from_album,
     get_random_photo_of_people,
     target_size_for_orientation,
 )
-from overlay import format_age, format_location
+from overlay import format_date_caption, format_location
 
 # waveshare_epd is imported lazily only when a render will actually happen.
 # Its epdconfig claims GPIO pins at import time, so skip paths should not touch it.
-
-
-def _parse_presence(spec: str) -> list[str]:
-    """Parse comma-separated Home Assistant entity IDs."""
-    return [entity_id.strip() for entity_id in spec.split(",") if entity_id.strip()]
 
 
 def main() -> None:
     load_env()
     immich_url = require("IMMICH_URL")
     immich_api_key = require("IMMICH_API_KEY")
-    ha_url = require("HA_URL")
-    ha_token = require("HA_TOKEN")
-    ha_presence = _parse_presence(require("HA_PRESENCE"))
 
     parser = argparse.ArgumentParser(description="Display image on e-ink frame")
     parser.add_argument(
@@ -70,13 +62,6 @@ def main() -> None:
         print("Night time, skipping")
         sys.exit(0)
 
-    ha = HomeAssistantClient(ha_url, ha_token)
-    home = [entity_id for entity_id in ha_presence if ha.is_person_home(entity_id)]
-    if not home:
-        print("No one home, skipping")
-        sys.exit(0)
-    print(f"Home: {', '.join(home)}")
-
     client = ImmichClient(immich_url, immich_api_key)
     if args.album:
         image_path, asset = get_random_photo_from_album(client, args.album, args.orientation)
@@ -90,7 +75,7 @@ def main() -> None:
 
     asset_id = asset.get("id")
     print(f"Immich image: {client.base_url}/photos/{asset_id}")
-    left_text = format_age(asset)
+    left_text = format_date_caption(capture_date(asset), is_memory=asset["_is_memory"])
     right_text = format_location(asset)
     if left_text or right_text:
         print(f"Overlay: {left_text or '-'} | {right_text or '-'}")
@@ -101,13 +86,11 @@ def main() -> None:
         epd = epd7in3e.EPD()
         try:
             epd.init()
-            img = Image.open(image_path).convert("RGB")
-            faces = asset.get("_faces")
-            if faces is None:
-                faces = client.get_asset_faces(asset["id"])
+            faces = asset["_faces"]
             print(f"Faces: {len(faces)}")
             target_w, target_h = target_size_for_orientation(args.orientation)
-            img = face_aware_crop(img, target_w, target_h, faces)
+            with Image.open(image_path) as preview:
+                img = face_aware_crop(preview.convert("RGB"), target_w, target_h, faces)
             if args.orientation:
                 img = img.rotate(args.orientation, expand=True)
             buf = epd.getbuffer(

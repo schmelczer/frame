@@ -1,6 +1,6 @@
 # Frame
 
-A small e-ink photo frame for our home. It pulls photos from a self-hosted [Immich](https://immich.app/) library, checks a self-hosted [Home Assistant](https://www.home-assistant.io/) instance to see whether anyone is home, and shows a photo on the [PhotoPainter](https://www.waveshare.com/wiki/PhotoPainter) (a Waveshare 7.3" 6-colour panel driven by a Raspberry Pi Zero 2W) for everyone to enjoy.
+A small e-ink photo frame for our home. It pulls photos from a self-hosted [Immich](https://immich.app/) library and shows them on the [PhotoPainter](https://www.waveshare.com/wiki/PhotoPainter) (a Waveshare 7.3" 6-colour panel driven by a Raspberry Pi Zero 2W) for everyone to enjoy.
 
 <p align="center"><img src="photos/frame.jpg" alt="The frame showing a dithered landscape photo with a small overlay reading '2 years ago' and 'Palmeiras'" width="420"></p>
 <p align="center"><sub><em>The bottom corners show the photo's capture age and EXIF location.</em></sub></p>
@@ -18,9 +18,8 @@ This was a fun afternoon project with Claude Code, followed by a bit of experime
 `src/display.py` runs every 15 minutes, triggered by cron. Each run:
 
 1. Exits if the time is between midnight and 7 am.
-2. Asks Home Assistant whether anyone in `HA_PRESENCE` is home. If nobody is, it exits to save power and to spare the e-ink panel unnecessary refreshes.
-3. Picks a random photo from Immich. The pool is weighted: ~25% "on this day" memories, ~15% favourites, ~30% from the last 30 days, and ~30% everything else (if only the ±3-day fallback fires, the memories' share drops to 10% and the rest scale up accordingly). A 7-day rolling history prevents repeats, and photos matching the frame's orientation get 4x the weight of those that don't. Before accepting a candidate, the picker verifies that every detected head fits inside the crop with a small safety margin; candidates that fail are skipped. See [immich.py](./src/lib/immich.py).
-4. Crops around any detected faces, boosts contrast and saturation (both of which e-ink lacks), dithers the image down to the 6-colour palette, and pushes it to the panel. The capture age and EXIF location are painted into the bottom corners as white text with a black stroke, so dithering can't smear the edges.
+2. Picks a photo from Immich. In people mode, each refresh has a 20% chance of showing an “on this day” memory featuring at least one selected person, a 60% chance of showing everyone together, and a 20% chance of showing some of the selected people. With two people selected, that last group shows either one on their own or with other people. Memories come from the same calendar day in past years, expanding to ±3 days when there’s no exact match. The picker redistributes the odds when a group is empty. Album mode favours memories, favourites, and recent photos. Both modes prefer photos outside the 7-day display history, favour the frame’s orientation, and skip crops that would cut off a head. See [immich.py](./src/lib/immich.py).
+3. Crops around any detected faces, boosts contrast and saturation (both of which e-ink lacks), dithers the image down to the 6-colour palette, and pushes it to the panel. Photos picked from the memories pool get a caption such as “On this day 2 years ago”. Other photos show their capture date, such as “May 4, 2024”. The caption and EXIF location appear at the bottom in white text with a black stroke.
 
 ## Image pipeline
 
@@ -30,7 +29,7 @@ The two choices that matter most are `face_aware_crop` and Atkinson dithering.
 
 The frame can only hang in one orientation at a time, but I didn't want to limit it to showing only portrait or only landscape photos. So `face_aware_crop` resizes and crops each photo to fill the frame, biasing the crop towards the faces returned by Immich. A landscape shot with some room around the subject usually crops cleanly to portrait this way.
 
-The important guardrail is `heads_fit_in_crop`: before the picker accepts a downloaded candidate, it checks the exact crop window against each face box, extended upward to cover the head and padded by `HEAD_SAFETY_MARGIN`. If the crop would cut into any visible padded head area, the photo is rejected and another candidate is tried.
+For a people search, the picker asks Immich for the photo's face boxes and skips it unless at least one belongs to a requested person. Before accepting the photo, `heads_fit_in_crop` checks that the boxes map to the upright preview and that the crop keeps every assigned person's head in frame. Each box extends upward to cover the head and includes a small safety margin. Albums can also show photos without assigned faces.
 
 The examples below, from [crop_compare.ipynb](./notebooks/crop_compare.ipynb), show how the head bounding boxes affect the final crop and which candidates would be accepted or rejected.
 
@@ -56,10 +55,7 @@ To run the project, copy [src/.env.example](./src/.env.example) to `src/.env` an
 | Variable         | Purpose                                                        |
 | ---------------- | -------------------------------------------------------------- |
 | `IMMICH_URL`     | Base URL of your Immich server                                 |
-| `IMMICH_API_KEY` | Immich API key (Account Settings, API Keys)                    |
-| `HA_URL`         | Base URL of your Home Assistant instance                       |
-| `HA_TOKEN`       | Home Assistant long-lived access token                         |
-| `HA_PRESENCE`    | Comma-separated entity IDs. Any `home` state triggers a render |
+| `IMMICH_API_KEY` | Immich API key with face read access (`face.read`) in addition to photo library access |
 | `IMMICH_PEOPLE`  | Default people for `--people` (must match Immich person names) |
 | `SYNC_TARGET`    | rsync target for `./sync.sh`, e.g. `pi@192.168.0.81:~/frame/`  |
 

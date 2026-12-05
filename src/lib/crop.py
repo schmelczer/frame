@@ -8,7 +8,7 @@ eyes sit on the upper-third line where landscape composition naturally reads.
 import math
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 
 # Face boxes end at the hairline; extend each box upward by this fraction of
 # its own height so the joint-span midpoint lands closer to the eyes than the
@@ -88,12 +88,29 @@ def face_aware_crop_geometry(
     )
 
 
+def _face_matches_preview(face: dict, image_size: tuple[int, int]) -> bool:
+    """Can this face box be mapped to the upright preview by scaling alone?"""
+    width, height = face.get("imageWidth"), face.get("imageHeight")
+    x1, y1 = face.get("boundingBoxX1"), face.get("boundingBoxY1")
+    x2, y2 = face.get("boundingBoxX2"), face.get("boundingBoxY2")
+    values = (width, height, x1, y1, x2, y2)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        return False
+    if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+        return False
+    # Preview generation can round a resized dimension by one pixel.
+    img_w, img_h = image_size
+    return abs(width * img_h - height * img_w) <= max(width, height, img_w, img_h)
+
+
 def heads_fit_in_crop_size(
     image_size: tuple[int, int], target_w: int, target_h: int, faces: list[dict]
 ) -> bool:
     """True when the face-aware crop keeps every visible head area inside."""
     if not faces:
         return True
+    if not all(_face_matches_preview(face, image_size) for face in faces):
+        return False
 
     geometry = face_aware_crop_geometry(image_size, target_w, target_h, faces)
     new_w, new_h = geometry.resized_size
@@ -109,7 +126,10 @@ def heads_fit_in_crop_size(
 
 def heads_fit_in_crop(image: Image.Image, target_w: int, target_h: int, faces: list[dict]) -> bool:
     """True when `face_aware_crop` would keep all heads inside the output frame."""
-    return heads_fit_in_crop_size(image.size, target_w, target_h, faces)
+    size = image.size
+    if image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+        size = (image.height, image.width)
+    return heads_fit_in_crop_size(size, target_w, target_h, faces)
 
 
 def face_aware_crop(
@@ -122,6 +142,8 @@ def face_aware_crop(
     the top third of the crop window (rule of thirds) instead of the middle.
     Plain centre crop when no faces.
     """
+    if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:
+        image = ImageOps.exif_transpose(image)
     geometry = face_aware_crop_geometry(image.size, target_w, target_h, faces)
     new_w, new_h = geometry.resized_size
     resized = image.resize((new_w, new_h), Image.LANCZOS)
