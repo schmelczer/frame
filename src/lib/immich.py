@@ -4,13 +4,17 @@ import random
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request
 
 from crop import heads_fit_in_crop
-from net import urlopen_with_retry
+from dates import anniversary_years, capture_date
+from net import read_with_retry
 from PIL import Image
 
 HISTORY_FILE = Path(__file__).parent.parent / "photo_history.json"
@@ -85,17 +89,25 @@ class ImmichClient:
             body = json.dumps(data).encode()
 
         req = Request(f"{self.base_url}/api{endpoint}", data=body, headers=headers, method=method)
-        with urlopen_with_retry(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
+        return json.loads(read_with_retry(req))
 
     def get_person_id(self, name: str) -> str | None:
-        for person in self._request("GET", "/people")["people"]:
-            if (person.get("name") or "").lower() == name.lower():
-                return person["id"]
-        return None
+        page = 1
+        while True:
+            response = self._request("GET", "/people" if page == 1 else f"/people?page={page}")
+            for person in response["people"]:
+                if (person.get("name") or "").casefold() == name.casefold():
+                    return person["id"]
+            if not response.get("hasNextPage"):
+                return None
+            page += 1
 
     def search_assets_by_people(self, person_ids: list[str]) -> list[dict]:
-        key = "people_" + "_".join(sorted(person_ids))
+        return self._search_images(
+            "people_" + "_".join(sorted(person_ids)), {"personIds": person_ids}
+        )
+
+    def _search_images(self, key: str, filters: dict) -> list[dict]:
         cached = _cache_get(key)
         if cached is not None:
             return cached
@@ -107,17 +119,21 @@ class ImmichClient:
                 "POST",
                 "/search/metadata",
                 {
-                    "personIds": person_ids,
+                    **filters,
                     "size": 250,
                     "page": page,
                     "type": "IMAGE",
                     "withExif": True,
                 },
-            ).get("assets", {})
-            items.extend(assets.get("items", []))
-            if not assets.get("nextPage"):
+            )["assets"]
+            items.extend(assets["items"])
+            next_page = assets.get("nextPage")
+            if not next_page:
                 break
-            page += 1
+            next_page = int(next_page)
+            if next_page <= page:
+                raise ValueError(f"Immich returned a repeated search page ({next_page})")
+            page = next_page
         _cache_set(key, items)
         return items
 
@@ -125,8 +141,7 @@ class ImmichClient:
         # The faces endpoint returns coordinates after Immich's image edits.
         url = f"{self.base_url}/api/assets/{asset_id}/thumbnail?size=preview&edited=true"
         req = Request(url, headers={"x-api-key": self.api_key})
-        with urlopen_with_retry(req, timeout=30) as resp:
-            dest.write_bytes(resp.read())
+        dest.write_bytes(read_with_retry(req))
         return dest
 
     def get_asset_faces(self, asset_id: str) -> list[dict]:
@@ -146,13 +161,8 @@ class ImmichClient:
         return None
 
     def get_album_assets(self, album_id: str) -> list[dict]:
-        key = f"album_{album_id}"
-        cached = _cache_get(key)
-        if cached is not None:
-            return cached
-        assets = self._request("GET", f"/albums/{album_id}").get("assets", [])
-        _cache_set(key, assets)
-        return assets
+        # A separate key avoids reusing empty results cached from v3 album metadata.
+        return self._search_images(f"album_images_{album_id}", {"albumIds": [album_id]})
 
 
 def _is_portrait(asset: dict) -> bool | None:
@@ -193,18 +203,6 @@ def target_size_for_orientation(orientation: int) -> tuple[int, int]:
     return FRAME_PORTRAIT if orientation in (90, 270) else FRAME_LANDSCAPE
 
 
-def capture_date(asset: dict) -> date | None:
-    """Read the photo's calendar date as recorded, including its original time zone."""
-    exif = asset.get("exifInfo") or {}
-    for timestamp in (exif.get("dateTimeOriginal"), asset.get("fileCreatedAt")):
-        if isinstance(timestamp, str):
-            try:
-                return datetime.fromisoformat(timestamp).date()
-            except ValueError:
-                continue
-    return None
-
-
 def _on_this_day_candidates(assets: list[dict]) -> tuple[list[dict], bool]:
     """Photos taken on today's month-day in past years, with a ±3-day fallback.
 
@@ -212,34 +210,24 @@ def _on_this_day_candidates(assets: list[dict]) -> tuple[list[dict], bool]:
     exist; callers use it to weight the pool higher than the looser ±3-day fallback.
     """
     today = date.today()
-    dated = []
-    for a in assets:
-        dt = capture_date(a)
-        if dt is not None and dt.year < today.year:
-            dated.append((a, dt))
-
-    exact = [a for a, dt in dated if (dt.month, dt.day) == (today.month, today.day)]
-    if exact:
-        return exact, True
-
-    nearby_md = set()
-    for offset in range(-3, 4):
-        d = today + timedelta(days=offset)
-        nearby_md.add((d.month, d.day))
-    return [a for a, dt in dated if (dt.month, dt.day) in nearby_md], False
+    exact, nearby = [], []
+    for asset in assets:
+        captured = capture_date(asset)
+        if captured is None or anniversary_years(captured, today) is None:
+            continue
+        if (captured.month, captured.day) == (today.month, today.day):
+            exact.append(asset)
+        else:
+            nearby.append(asset)
+    return exact or nearby, bool(exact)
 
 
 def _pick_album_asset(assets: list[dict]) -> dict:
     """Pick an album photo, biased towards on-this-day memories, favorites, and recents."""
-    cutoff = datetime.now(UTC) - timedelta(days=30)
+    today = date.today()
+    cutoff = today - timedelta(days=29)
     favorites = [a for a in assets if a.get("isFavorite")]
-    recent = []
-    for a in assets:
-        try:
-            if datetime.fromisoformat(a.get("createdAt", "").replace("Z", "+00:00")) >= cutoff:
-                recent.append(a)
-        except (ValueError, AttributeError):
-            pass
+    recent = [a for a in assets if (captured := capture_date(a)) and cutoff <= captured <= today]
     on_this_day, on_this_day_exact = _on_this_day_candidates(assets)
 
     candidates = [
@@ -269,16 +257,9 @@ class _PeopleSelection:
     person_ids: set[str | None]
     together_asset_ids: set[str]
 
-    def matches_faces(self, asset: dict, faces: list[dict]) -> bool:
-        visible = {pid for face in faces if (pid := face["person"].get("id"))}
-        if self.person_ids.isdisjoint(visible):
-            return False
-        if asset["_is_memory"]:
-            return True
-        # Search results are cached, so confirm group membership using the current faces.
-        return self.person_ids.issubset(visible) == (asset["id"] in self.together_asset_ids)
-
-    def candidates(self, assets: list[dict], frame_portrait: bool) -> Iterator[dict]:
+    def candidates(
+        self, client: ImmichClient, assets: list[dict], frame_portrait: bool
+    ) -> Iterator[dict]:
         memories, _ = _on_this_day_candidates(assets)
         memory_ids = {a["id"] for a in memories}
         together, some = [], []
@@ -287,58 +268,119 @@ class _PeopleSelection:
                 pool = together if asset["id"] in self.together_asset_ids else some
                 pool.append(asset)
 
-        # If only one people group is available, it takes the full random-photo share.
-        groups = [
-            ("on this day", memories, 20),
-            ("all selected people", together, 60 if some else 80),
-            ("some selected people", some, 20 if together else 80),
-        ]
-        groups = [group for group in groups if group[1]]
-        while groups:
-            group = random.choices(groups, weights=[weight for _, _, weight in groups])[0]
-            groups.remove(group)
-            label, photos, _ = group
-            print(f"Picked pool: {label} ({len(photos)} candidates)")
-            for pool in _orientation_pools(photos, frame_portrait):
-                random.shuffle(pool)
-                for asset in pool:
-                    yield {**asset, "_is_memory": label == "on this day"}
+        memory, all_people, some_people = (
+            "on this day",
+            "all selected people",
+            "some selected people",
+        )
+        pools = {memory: memories, all_people: together, some_people: some}
+        moved: dict[str, list[dict]] = {label: [] for label in pools}
+        while labels := [label for label in pools if pools[label] or moved[label]]:
+            weights = {
+                memory: 20,
+                all_people: 60 if some_people in labels else 80,
+                some_people: 20 if all_people in labels else 80,
+            }
+            label = random.choices(labels, weights=[weights[k] for k in labels])[0]
+            print(f"Picked pool: {label}")
+            # Check likely members first. Retain corrected candidates in their live
+            # group, including groups already exhausted, without fetching faces twice.
+            for asset in _shuffled_candidates(pools[label], frame_portrait):
+                faces = _candidate_faces(client, asset)
+                if faces is None:
+                    continue
+                visible = {face["person"]["id"] for face in faces}
+                if self.person_ids.isdisjoint(visible):
+                    continue
+                candidate = {**asset, "_is_memory": label == memory, "_faces": faces}
+                actual = all_people if self.person_ids.issubset(visible) else some_people
+                if label in (memory, actual):
+                    yield candidate
+                else:
+                    moved[actual].append(candidate)
+            pools[label].clear()
+            yield from _shuffled_candidates(moved[label], frame_portrait)
+            moved[label].clear()
+
+
+def _shuffled_candidates(assets: list[dict], frame_portrait: bool) -> Iterator[dict]:
+    for pool in _orientation_pools(assets, frame_portrait):
+        random.shuffle(pool)
+        yield from pool
 
 
 def _asset_label(asset: dict) -> str:
     return asset.get("originalFileName") or asset.get("originalPath") or asset.get("id", "unknown")
 
 
+@contextmanager
+def _skip_unavailable(asset: dict):
+    try:
+        yield
+    except HTTPError as error:
+        # Immich also returns 400 for a deleted asset or revoked asset-level access.
+        missing = error.code in (404, 410)
+        if error.code == 400:
+            try:
+                body = json.loads(error.read())
+                missing = isinstance(body, dict) and body.get("message") in (
+                    "Not found or no asset.read access",
+                    "Not found or no asset.view access",
+                )
+            except ValueError:
+                pass
+        if not missing:
+            raise
+        error.close()
+        print(f"Skipping unavailable photo: {_asset_label(asset)} (HTTP {error.code})")
+    except IncompleteRead:
+        print(f"Skipping unavailable photo: {_asset_label(asset)} (incomplete response)")
+
+
+def _candidate_faces(client: ImmichClient, asset: dict) -> list[dict] | None:
+    with _skip_unavailable(asset):
+        return client.get_asset_faces(asset["id"])
+    return None
+
+
 def _download_if_heads_fit(
-    client: ImmichClient, asset: dict, target_w: int, target_h: int, people: _PeopleSelection | None
+    client: ImmichClient, asset: dict, target_w: int, target_h: int
 ) -> tuple[Path, dict] | None:
-    faces = client.get_asset_faces(asset["id"])
-    if people is not None and not people.matches_faces(asset, faces):
-        print(f"Rejected photo: {_asset_label(asset)} (faces do not match the chosen group)")
+    faces = asset.get("_faces")
+    if faces is None:
+        faces = _candidate_faces(client, asset)
+    if faces is None:
         return None
 
     with tempfile.NamedTemporaryFile(prefix="immich_photo_", suffix=".jpg", delete=False) as tmp:
         dest = Path(tmp.name)
-
+    accepted = False
     try:
-        client.download_asset(asset["id"], dest)
-        if faces:
-            with Image.open(dest) as img:
-                fits = heads_fit_in_crop(img, target_w, target_h, faces)
-            if not fits:
-                dest.unlink(missing_ok=True)
-                print(
-                    f"Rejected photo: {_asset_label(asset)} "
-                    f"(heads do not fit {target_w}x{target_h} crop)"
-                )
+        with _skip_unavailable(asset):
+            client.download_asset(asset["id"], dest)
+            try:
+                with Image.open(dest) as img:
+                    img.load()
+                    fits = heads_fit_in_crop(img, target_w, target_h, faces)
+            except (
+                OSError,
+                EOFError,
+                ValueError,
+                SyntaxError,
+                Image.DecompressionBombError,
+            ) as error:
+                print(f"Skipping unreadable photo: {_asset_label(asset)} ({error})")
                 return None
-    except Exception:
-        dest.unlink(missing_ok=True)
-        raise
-
-    selected = dict(asset)
-    selected["_faces"] = faces
-    return dest, selected
+            if fits:
+                accepted = True
+                return dest, {**asset, "_faces": faces}
+            print(
+                f"Rejected photo: {_asset_label(asset)} (heads do not fit {target_w}x{target_h} crop)"
+            )
+        return None
+    finally:
+        if not accepted:
+            dest.unlink(missing_ok=True)
 
 
 def _pick_and_download(
@@ -351,18 +393,25 @@ def _pick_and_download(
     if not assets:
         raise ValueError(f"No photos in {source_label}")
 
+    assets = [
+        asset for asset in assets if not asset.get("isOffline") and not asset.get("isTrashed")
+    ]
     displayed, created_at = _load_history()
     unseen = [a for a in assets if a["id"] not in displayed]
     shown = [a for a in assets if a["id"] in displayed]
     print(f"Photos: {len(unseen)} new / {len(assets)} total")
     target_w, target_h = target_size_for_orientation(orientation)
     frame_portrait = orientation in (90, 270)
-    order_candidates = people.candidates if people is not None else _album_candidates
     for candidates in (unseen, shown):
         if candidates is shown and shown:
             print("No eligible new photos, trying previously shown photos")
-        for asset in order_candidates(candidates, frame_portrait):
-            result = _download_if_heads_fit(client, asset, target_w, target_h, people)
+        ordered = (
+            people.candidates(client, candidates, frame_portrait)
+            if people is not None
+            else _album_candidates(candidates, frame_portrait)
+        )
+        for asset in ordered:
+            result = _download_if_heads_fit(client, asset, target_w, target_h)
             if result is not None:
                 displayed.add(asset["id"])
                 _save_history(displayed, created_at)
@@ -374,9 +423,16 @@ def _pick_and_download(
 def get_random_photo_of_people(
     client: ImmichClient, names: list[str], orientation: int = 0
 ) -> tuple[Path, dict]:
-    person_ids = {client.get_person_id(name) for name in names}
+    resolved = {name: client.get_person_id(name) for name in dict.fromkeys(names)}
+    person_ids = set(resolved.values())
     if not any(person_ids):
         raise ValueError(f"No people found: {names}")
+
+    if None in person_ids:
+        print(
+            "Unknown Immich people: "
+            + ", ".join(name for name, pid in resolved.items() if pid is None)
+        )
 
     assets_by_id = {}
     ids_by_person = []

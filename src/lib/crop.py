@@ -1,8 +1,8 @@
 """Resize-to-cover with face-aware positioning and head-fit checks.
 
 When a portrait source is cropped onto a landscape target, the face joint-span
-centre lands on the top third of the crop window instead of the middle, so the
-eyes sit on the upper-third line where landscape composition naturally reads.
+centre aims for the upper third. The crop shifts as needed to fit the visible
+head boxes. Images without faces use a centre crop.
 """
 
 import math
@@ -65,6 +65,17 @@ def _head_boxes(
     return boxes
 
 
+def _crop_offset(size: int, target: int, start: float, end: float, anchor: float) -> int:
+    """Place the subject at the anchor, within the offsets that keep its visible span."""
+    preferred = int((start + end) / 2 - anchor)
+    lower = max(0, math.ceil(min(size, end) - target - _FIT_EPSILON))
+    upper = min(size - target, math.floor(max(0, start) + _FIT_EPSILON))
+    if lower <= upper:
+        return max(lower, min(preferred, upper))
+    # No integer crop fits. Keep the preferred composition for the comparison notebook.
+    return max(0, min(preferred, size - target))
+
+
 def face_aware_crop_geometry(
     image_size: tuple[int, int], target_w: int, target_h: int, faces: list[dict]
 ) -> CropGeometry:
@@ -72,15 +83,17 @@ def face_aware_crop_geometry(
     img_w, img_h = image_size
     new_w, new_h = _cover_size(img_w, img_h, target_w, target_h)
 
-    cx, cy = new_w / 2, new_h / 2
-    boxes = _head_boxes(faces, img_w, img_h, new_w, new_h) if faces else []
+    boxes = _head_boxes(faces, img_w, img_h, new_w, new_h)
     if boxes:
-        cx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
-        cy = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
-
-    y_anchor = target_h / 3 if img_h > img_w and target_w > target_h else target_h / 2
-    x_off = max(0, min(int(cx - target_w / 2), new_w - target_w))
-    y_off = max(0, min(int(cy - y_anchor), new_h - target_h))
+        y_anchor = target_h / 3 if img_h > img_w and target_w > target_h else target_h / 2
+        x_off = _crop_offset(
+            new_w, target_w, min(b[0] for b in boxes), max(b[2] for b in boxes), target_w / 2
+        )
+        y_off = _crop_offset(
+            new_h, target_h, min(b[1] for b in boxes), max(b[3] for b in boxes), y_anchor
+        )
+    else:
+        x_off, y_off = (new_w - target_w) // 2, (new_h - target_h) // 2
     return CropGeometry(
         resized_size=(new_w, new_h),
         crop_box=(x_off, y_off, x_off + target_w, y_off + target_h),
@@ -138,8 +151,8 @@ def face_aware_crop(
     """Resize to cover (target_w, target_h), then crop biased toward face boxes.
 
     Joint-span midpoint of the head-extended boxes sets the crop centre. For
-    portrait sources rendered on a landscape target, the centre is placed at
-    the top third of the crop window (rule of thirds) instead of the middle.
+    portrait sources rendered on a landscape target, prefer the upper third
+    when it leaves room for all visible head boxes.
     Plain centre crop when no faces.
     """
     if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:

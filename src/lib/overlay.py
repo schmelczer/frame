@@ -8,6 +8,7 @@ import os
 from datetime import date
 
 import numpy as np
+from dates import anniversary_years
 from PIL import Image, ImageDraw, ImageFont
 
 FONT_CANDIDATES = (
@@ -32,23 +33,31 @@ def format_date_caption(captured: date | None, *, is_memory: bool) -> str | None
     if captured is None:
         return None
     today = date.today()
-    if not is_memory or captured >= today:
+    years = anniversary_years(captured, today) if is_memory else None
+    if years is None:
         return f"{captured:%B} {captured.day}, {captured:%Y}"
-
-    # Use the largest exact calendar unit so even nearby anniversary picks read accurately.
-    if (captured.month, captured.day) == (today.month, today.day):
-        count, unit = today.year - captured.year, "year"
-    elif captured.day == today.day:
-        count, unit = (today.year - captured.year) * 12 + today.month - captured.month, "month"
-    else:
-        count, unit = (today - captured).days, "day"
-    return f"On this day {count} {unit}{'s' if count != 1 else ''} ago"
+    exact = (captured.month, captured.day) == (today.month, today.day)
+    prefix = "On this day" if exact else "Around this day"
+    return f"{prefix} {years} year{'s' if years != 1 else ''} ago"
 
 
 def format_location(asset: dict) -> str | None:
     """Most specific location available from EXIF."""
     exif = asset.get("exifInfo") or {}
     return exif.get("city") or exif.get("state") or exif.get("country") or None
+
+
+def _fit_label(text: str | None, font: ImageFont.ImageFont, width: int) -> str | None:
+    if not text or font.getlength(text) <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.getlength(text[:mid] + "…") <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…"
 
 
 def render_text_into_indices(
@@ -71,6 +80,9 @@ def render_text_into_indices(
     fill_draw = ImageDraw.Draw(fill_layer)
     full_draw = ImageDraw.Draw(full_layer)
     font = _load_font(font_size)
+    available = view_w - 2 * (margin + stroke_width)
+    left_text = _fit_label(left_text, font, available)
+    right_text = _fit_label(right_text, font, available)
     baseline = view_h - margin
 
     if left_text:

@@ -112,7 +112,7 @@ class FaceSelectionTest(unittest.TestCase):
         self.responses.update(
             {
                 "/albums": [{"id": "album", "albumName": "Holiday"}],
-                "/albums/album": {"assets": [{"id": "scenery", "type": "IMAGE"}]},
+                "/search/metadata": {"assets": {"items": [{"id": "scenery", "type": "IMAGE"}]}},
                 "/faces?id=scenery": [],
             }
         )

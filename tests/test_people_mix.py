@@ -77,3 +77,18 @@ class PeopleMixTest(unittest.TestCase):
         self.addCleanup(path.unlink, missing_ok=True)
         self.assertEqual(asset["id"], "solo")
         self.client.download_asset.assert_called_once_with("solo", path)
+
+    def test_only_candidate_can_move_in_either_direction(self):
+        for cached_together in (True, False):
+            with self.subTest(cached_together=cached_together):
+                self.assets["a"] = [{"id": "changed"}]
+                self.assets["b"] = self.assets["a"] if cached_together else []
+                alice = self.faces("changed")[0]
+                faces = [alice] if cached_together else [alice, {**alice, "person": {"id": "b"}}]
+                self.client.get_asset_faces.side_effect = None
+                self.client.get_asset_faces.return_value = faces
+                self.client.get_asset_faces.reset_mock()
+                path, asset = immich.get_random_photo_of_people(self.client, ["Alice", "Bob"])
+                self.addCleanup(path.unlink, missing_ok=True)
+                self.assertEqual(asset["_faces"], faces)
+                self.client.get_asset_faces.assert_called_once_with("changed")

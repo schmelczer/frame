@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # Waveshare 7.3" 6-color e-Paper driver (modified)
 
+import time
+
 import numpy as np
 from PIL import Image, ImageEnhance
 from numba import jit
@@ -11,6 +13,7 @@ from . import epdconfig
 
 EPD_WIDTH = 800
 EPD_HEIGHT = 480
+BUSY_TIMEOUT_SECONDS = 120
 
 # 6-color e-ink encoding: indices 0,1,2,3,5,6 are wire-format colors;
 # 4 is reserved/unused — _find_nearest_color skips it explicitly.
@@ -148,8 +151,10 @@ class EPD:
     def _spi(self, dc: int, payload, batch: bool = False):
         epdconfig.digital_write(self.dc_pin, dc)
         epdconfig.digital_write(self.cs_pin, 0)
-        (epdconfig.spi_writebyte2 if batch else epdconfig.spi_writebyte)(payload)
-        epdconfig.digital_write(self.cs_pin, 1)
+        try:
+            (epdconfig.spi_writebyte2 if batch else epdconfig.spi_writebyte)(payload)
+        finally:
+            epdconfig.digital_write(self.cs_pin, 1)
 
     def send_command(self, command):
         self._spi(0, [command])
@@ -160,24 +165,27 @@ class EPD:
     def send_data2(self, data):
         self._spi(1, data, batch=True)
 
-    def wait_busy(self):
+    def wait_busy(self, stage="panel operation"):
+        deadline = time.monotonic() + BUSY_TIMEOUT_SECONDS
         while epdconfig.digital_read(self.busy_pin) == 0:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Panel BUSY stayed low for {BUSY_TIMEOUT_SECONDS}s during {stage}")
             epdconfig.delay_ms(5)
 
     def turn_on_display(self):
         self.send_command(0x04)  # POWER_ON
-        self.wait_busy()
+        self.wait_busy("power on")
         self.send_command(0x12)  # DISPLAY_REFRESH
         self.send_data(0x00)
-        self.wait_busy()
+        self.wait_busy("refresh")
         self.send_command(0x02)  # POWER_OFF
         self.send_data(0x00)
-        self.wait_busy()
+        self.wait_busy("power off")
 
     def init(self):
         epdconfig.module_init()
         self.reset()
-        self.wait_busy()
+        self.wait_busy("reset")
         epdconfig.delay_ms(30)
 
         for cmd, data in INIT_SEQUENCE:
@@ -186,7 +194,7 @@ class EPD:
                 self.send_data(v)
 
         self.send_command(0x04)
-        self.wait_busy()
+        self.wait_busy("initialization")
 
     def getbuffer(self, image, saturation: float, contrast: float, gamma: float,
                   left_text: str | None = None, right_text: str | None = None,
@@ -215,7 +223,17 @@ class EPD:
         self.turn_on_display()
 
     def sleep(self):
-        self.send_command(0x07)  # DEEP_SLEEP
-        self.send_data(0xA5)
-        epdconfig.delay_ms(2000)
-        epdconfig.module_exit()
+        try:
+            self.send_command(0x07)  # DEEP_SLEEP
+            self.send_data(0xA5)
+            epdconfig.delay_ms(2000)
+        finally:
+            self.power_off()
+
+    def power_off(self):
+        try:
+            epdconfig.module_exit()
+        except Exception:
+            # SPI teardown precedes power-off in the Waveshare GPIO adapter.
+            epdconfig.digital_write(epdconfig.PWR_PIN, 0)
+            raise

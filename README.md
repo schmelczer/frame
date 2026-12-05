@@ -18,8 +18,24 @@ This was a fun afternoon project with Claude Code, followed by a bit of experime
 `src/display.py` runs every 15 minutes, triggered by cron. Each run:
 
 1. Exits if the time is between midnight and 7 am.
-2. Picks a photo from Immich. In people mode, each refresh has a 20% chance of showing an “on this day” memory featuring at least one selected person, a 60% chance of showing everyone together, and a 20% chance of showing some of the selected people. With two people selected, that last group shows either one on their own or with other people. Memories come from the same calendar day in past years, expanding to ±3 days when there’s no exact match. The picker redistributes the odds when a group is empty. Album mode favours memories, favourites, and recent photos. Both modes prefer photos outside the 7-day display history, favour the frame’s orientation, and skip crops that would cut off a head. See [immich.py](./src/lib/immich.py).
-3. Crops around any detected faces, boosts contrast and saturation (both of which e-ink lacks), dithers the image down to the 6-colour palette, and pushes it to the panel. Photos picked from the memories pool get a caption such as “On this day 2 years ago”. Other photos show their capture date, such as “May 4, 2024”. The caption and EXIF location appear at the bottom in white text with a black stroke.
+2. Picks a photo from Immich using the selected people or album. See [Photo selection](#photo-selection).
+3. Crops around any detected faces, boosts contrast and saturation (both of which e-ink lacks), dithers the image down to the 6-colour palette, and pushes it to the panel. Photos picked from the memories pool get a caption such as “On this day 2 years ago”. Nearby anniversaries say “Around this day 2 years ago”. Other photos show their local capture date, such as “May 4, 2024”. The caption and EXIF location appear at the bottom in white text with a black stroke.
+
+### Photo selection
+
+Set `IMMICH_PEOPLE` in `src/.env` for regular refreshes, or pass `--people "Alice,Bob"` for one run. When all three groups have photos, the frame uses these odds on each refresh.
+
+| Chance | Photo group | Example with Alice and Bob selected |
+| --- | --- | --- |
+| 20% | “On this day” memory | Alice, Bob, or both on this date in a past year |
+| 60% | All selected people together | Both Alice and Bob appear |
+| 20% | Some of the selected people | Exactly one of Alice and Bob appears |
+
+Other people can appear in any group. The picker sets aside the memories first. If it finds no exact anniversary, it looks up to three days on either side of today’s month and day in past years.
+
+If there are no memories and both other groups have photos, the split becomes 75% with everyone together and 25% with some of the selected people. If just one of those groups has photos, it gets the whole random-photo share. For example, selecting Alice alone gives 20% memories and 80% other photos of Alice when both are available.
+
+Passing `--album` takes precedence over the people settings. The frame draws from that album and gives extra weight to memories, favourites, and photos captured in the last 30 days. In both modes, it tries photos outside the seven-day display history first, favours the frame’s orientation, and skips photos if the crop would cut off an assigned person’s head.
 
 ## Image pipeline
 
@@ -29,7 +45,7 @@ The two choices that matter most are `face_aware_crop` and Atkinson dithering.
 
 The frame can only hang in one orientation at a time, but I didn't want to limit it to showing only portrait or only landscape photos. So `face_aware_crop` resizes and crops each photo to fill the frame, biasing the crop towards the faces returned by Immich. A landscape shot with some room around the subject usually crops cleanly to portrait this way.
 
-For a people search, the picker asks Immich for the photo's face boxes and skips it unless at least one belongs to a requested person. Before accepting the photo, `heads_fit_in_crop` checks that the boxes map to the upright preview and that the crop keeps every assigned person's head in frame. Each box extends upward to cover the head and includes a small safety margin. Albums can also show photos without assigned faces.
+For a people search, the picker checks Immich’s current face assignments and moves photos between groups when assignments have changed. Before accepting the photo, `heads_fit_in_crop` checks that the boxes map to the upright preview and that the crop keeps every assigned person's head in frame. Each box extends upward to cover the head and includes a small safety margin. Albums can also show photos without assigned faces.
 
 The examples below, from [crop_compare.ipynb](./notebooks/crop_compare.ipynb), show how the head bounding boxes affect the final crop and which candidates would be accepted or rejected.
 

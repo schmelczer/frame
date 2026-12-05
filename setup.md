@@ -27,6 +27,8 @@ Ensure [.env](src/.env) has the correct paths and then run:
 
 ## Setting up cron
 
+The cron command uses the comma-separated Immich names in `IMMICH_PEOPLE`. For example, set `IMMICH_PEOPLE=Alice,Bob` in `src/.env` before syncing to the Pi to show memories, photos of both together, and photos of either person. See [Photo selection](./README.md#photo-selection) for the odds.
+
 In `crontab -e`, add:
 
 ```
