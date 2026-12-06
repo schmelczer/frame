@@ -32,11 +32,10 @@ class CropGeometry:
 
 
 def _cover_size(img_w: int, img_h: int, target_w: int, target_h: int) -> tuple[int, int]:
-    img_aspect = img_w / img_h
-    target_aspect = target_w / target_h
-    if img_aspect < target_aspect:
-        return target_w, math.ceil(target_w / img_aspect)
-    return math.ceil(target_h * img_aspect), target_h
+    """Use the minimum cover scale, rounding fractional pixel dimensions up."""
+    if img_w * target_h < img_h * target_w:
+        return target_w, (img_h * target_w + img_w - 1) // img_w
+    return (img_w * target_h + img_h - 1) // img_h, target_h
 
 
 def _head_boxes(

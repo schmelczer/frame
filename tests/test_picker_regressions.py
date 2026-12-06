@@ -147,11 +147,42 @@ class ApiTest(unittest.TestCase):
 
 
 class CropAndDateTest(unittest.TestCase):
+    def test_heads_that_span_exactly_the_frame_width_fit(self):
+        size = (1000, 480)
+        faces = [
+            {
+                "imageWidth": 1000,
+                "imageHeight": 480,
+                "boundingBoxX1": left,
+                "boundingBoxX2": left + 25,
+                "boundingBoxY1": 150,
+                "boundingBoxY2": 200,
+            }
+            for left in (102, 873)
+        ]
+        # With the two-pixel safety margins, the heads span x=100 through x=900.
+        self.assertTrue(heads_fit_in_crop_size(size, 800, 480, faces))
+        geometry = face_aware_crop_geometry(size, 800, 480, faces)
+        self.assertEqual(geometry.resized_size, size)
+        self.assertEqual(geometry.crop_box, (100, 0, 900, 480))
+
     def test_bundled_family_portrait_fits_a_landscape_crop(self):
         faces = json.loads((ROOT / "photos/faces.json").read_text())["mother_and_daughter.jpg"]
         size = (800, 1200)
         self.assertTrue(heads_fit_in_crop_size(size, 800, 480, faces))
         self.assertEqual(face_aware_crop_geometry(size, 800, 480, []).crop_box, (0, 360, 800, 840))
+
+    def test_today_and_yesterday_share_one_thirty_percent_draw(self):
+        today = date(2026, 1, 1)
+        recent = [{"fileCreatedAt": "2026-01-01"}, {"localDateTime": "2025-12-31T23:59:00Z"}]
+        other = [{"fileCreatedAt": value} for value in ("2025-12-30", "2026-01-02", "2025-01-01")]
+        other.append({})
+        with patch.object(immich.random, "random", side_effect=[0.2999, 0.30]) as draw:
+            self.assertEqual(immich._capture_day_pools(recent + other, today), [recent, other])
+            self.assertEqual(immich._capture_day_pools(recent + other, today), [other, recent])
+            self.assertEqual(immich._capture_day_pools(recent, today), [recent])
+            self.assertEqual(immich._capture_day_pools(other, today), [other])
+            self.assertEqual(draw.call_count, 2)
 
     def test_local_capture_day_and_album_recency(self):
         old = {"id": "old", "createdAt": "2026-05-04T10:00:00Z", "fileCreatedAt": "2019-04-04"}

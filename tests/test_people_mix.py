@@ -68,6 +68,19 @@ class PeopleMixTest(unittest.TestCase):
         self.assets["a"] = [{"id": "group"}, {"id": "pair"}]
         self.assertEqual(self.pick(["Alice", "Bob", "Cal"], 1, [60, 20]), ("pair", False))
 
+    def test_recent_pick_falls_back_when_face_assignment_is_stale(self):
+        self.assets["a"] = [{"id": "yesterday", "fileCreatedAt": "2026-05-09"}, {"id": "older"}]
+        self.client.get_asset_faces.side_effect = lambda aid: (
+            [] if aid == "yesterday" else self.faces(aid)
+        )
+        with patch.object(immich.random, "random", return_value=0):
+            path, asset = immich.get_random_photo_of_people(self.client, ["Alice"])
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.assertEqual(asset["id"], "older")
+        self.assertEqual(
+            [c.args[0] for c in self.client.get_asset_faces.call_args_list], ["yesterday", "older"]
+        )
+
     def test_stale_group_result_falls_back_to_an_eligible_photo(self):
         self.assets["a"] = [{"id": "group"}, {"id": "solo"}]
         self.assets["b"] = [{"id": "group"}]

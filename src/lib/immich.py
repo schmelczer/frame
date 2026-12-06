@@ -203,6 +203,21 @@ def target_size_for_orientation(orientation: int) -> tuple[int, int]:
     return FRAME_PORTRAIT if orientation in (90, 270) else FRAME_LANDSCAPE
 
 
+def _capture_day_pools(assets: list[dict], today: date) -> list[list[dict]]:
+    """Choose which date group to try first, keeping the other as a fallback."""
+    recent_dates = (today, today - timedelta(days=1))
+    last_two_days, other = [], []
+    for asset in assets:
+        if capture_date(asset) in recent_dates:
+            last_two_days.append(asset)
+        else:
+            other.append(asset)
+
+    if last_two_days and other and random.random() < 0.30:
+        return [last_two_days, other]
+    return [pool for pool in (other, last_two_days) if pool]
+
+
 def _on_this_day_candidates(assets: list[dict]) -> tuple[list[dict], bool]:
     """Photos taken on today's month-day in past years, with a ±3-day fallback.
 
@@ -402,20 +417,22 @@ def _pick_and_download(
     print(f"Photos: {len(unseen)} new / {len(assets)} total")
     target_w, target_h = target_size_for_orientation(orientation)
     frame_portrait = orientation in (90, 270)
-    for candidates in (unseen, shown):
-        if candidates is shown and shown:
+    today = date.today()
+    for history_pool in (unseen, shown):
+        if history_pool is shown and shown:
             print("No eligible new photos, trying previously shown photos")
-        ordered = (
-            people.candidates(client, candidates, frame_portrait)
-            if people is not None
-            else _album_candidates(candidates, frame_portrait)
-        )
-        for asset in ordered:
-            result = _download_if_heads_fit(client, asset, target_w, target_h)
-            if result is not None:
-                displayed.add(asset["id"])
-                _save_history(displayed, created_at)
-                return result
+        for candidates in _capture_day_pools(history_pool, today):
+            ordered = (
+                people.candidates(client, candidates, frame_portrait)
+                if people is not None
+                else _album_candidates(candidates, frame_portrait)
+            )
+            for asset in ordered:
+                result = _download_if_heads_fit(client, asset, target_w, target_h)
+                if result is not None:
+                    displayed.add(asset["id"])
+                    _save_history(displayed, created_at)
+                    return result
 
     raise ValueError(f"No eligible photos in {source_label} for the {target_w}x{target_h} crop")
 

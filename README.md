@@ -23,7 +23,9 @@ This was a fun afternoon project with Claude Code, followed by a bit of experime
 
 ### Photo selection
 
-Set `IMMICH_PEOPLE` in `src/.env` for regular refreshes, or pass `--people "Alice,Bob"` for one run. When all three groups have photos, the frame uses these odds on each refresh.
+In both people and album mode, the frame tries photos outside its seven-day display history first. When both date groups have eligible photos, it picks one taken today or yesterday 30% of the time and one from the remaining photos 70% of the time. It uses the local capture date. If only one group has an eligible photo, it picks from that group.
+
+Set `IMMICH_PEOPLE` in `src/.env` for regular refreshes, or pass `--people "Alice,Bob"` for one run. Within the chosen date group, the frame uses these odds when all three people groups have photos.
 
 | Chance | Photo group | Example with Alice and Bob selected |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ Other people can appear in any group. The picker sets aside the memories first. 
 
 If there are no memories and both other groups have photos, the split becomes 75% with everyone together and 25% with some of the selected people. If just one of those groups has photos, it gets the whole random-photo share. For example, selecting Alice alone gives 20% memories and 80% other photos of Alice when both are available.
 
-Passing `--album` takes precedence over the people settings. The frame draws from that album and gives extra weight to memories, favourites, and photos captured in the last 30 days. In both modes, it tries photos outside the seven-day display history first, favours the frame’s orientation, and skips photos if the crop would cut off an assigned person’s head.
+Passing `--album` takes precedence over the people settings. The frame draws from that album and gives extra weight to memories, favourites, and photos captured in the last 30 days. In both modes, it favours the frame’s orientation and skips photos if the crop would cut off an assigned person’s head.
 
 ## Image pipeline
 
